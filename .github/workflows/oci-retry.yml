@@ -38,11 +38,16 @@ jobs:
         run: |
           set -o pipefail
           COMP=$(printf '%s' "${{ secrets.OCI_COMPARTMENT_OCID }}" | tr -d '\r\n')
-          n=$(oci compute instance list --compartment-id "$COMP" --display-name free-arm --all | jq '[.data[] | select(."lifecycle-state" != "TERMINATED")] | length') || { echo "::error::Could not list instances."; exit 1; }
-          echo "existing free-arm instances: $n"
+          # Always Free A1 is capped at 2 OCPU / 12 GB per tenancy, so any non-terminated A1 instance means the job is done.
+          out=$(oci compute instance list --compartment-id "$COMP" --all) || { echo "::error::Could not list instances; stopping (fail closed)."; exit 1; }
+          n=$(printf '%s' "$out" | jq '[.data[] | select(.shape == "VM.Standard.A1.Flex" and ."lifecycle-state" != "TERMINATED")] | length') || { echo "::error::Could not parse instance list; stopping (fail closed)."; exit 1; }
+          case "$n" in
+            ''|*[!0-9]*) echo "::error::Unexpected A1 count '$n'; stopping (fail closed)."; exit 1 ;;
+          esac
+          echo "existing VM.Standard.A1.Flex instances: $n"
           if [ "$n" -gt 0 ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::free-arm already exists; disabling this workflow."
+            echo "::notice::An A1 instance already exists; disabling this workflow."
             gh workflow disable oci-retry.yml
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -117,7 +122,7 @@ jobs:
             --subnet-id "$SUBNET" \
             --image-id "${{ steps.img.outputs.id }}" \
             --shape VM.Standard.A1.Flex \
-            --shape-config '{"ocpus":4,"memoryInGBs":24}' \
+            --shape-config '{"ocpus":2,"memoryInGBs":12}' \
             --display-name free-arm \
             --assign-public-ip true \
             --metadata file://meta.json \
