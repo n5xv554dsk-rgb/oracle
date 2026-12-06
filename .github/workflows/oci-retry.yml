@@ -44,6 +44,13 @@ jobs:
           echo "Using image $id"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
+      - name: Build instance metadata
+        run: |
+          printf '%s' "${{ secrets.OCI_SSH_PUBLIC_KEY }}" > key.pub
+          echo "key lines: $(wc -l < key.pub) | fields: $(head -1 key.pub | awk '{print NF}')"
+          jq -n --arg k "$(cat key.pub)" '{ssh_authorized_keys: $k}' > meta.json
+          jq -e . meta.json > /dev/null && echo "metadata JSON is valid"
+
       - name: Attempt launch
         env:
           OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
@@ -62,7 +69,7 @@ jobs:
             --shape-config '{"ocpus":4,"memoryInGBs":24}' \
             --display-name free-arm \
             --assign-public-ip true \
-            --metadata "{\"ssh_authorized_keys\":\"${{ secrets.OCI_SSH_PUBLIC_KEY }}\"}" \
+            --metadata file://meta.json \
             2>&1 | tee out.txt && exit 0
           if grep -qiE "out of host capacity|out of capacity" out.txt; then
             echo "::notice::No capacity this run - will retry on schedule."
