@@ -127,8 +127,8 @@ jobs:
             --assign-public-ip true \
             --metadata file://meta.json \
             2>&1 | tee out.txt && { echo "launched=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          if grep -qiE "out of host capacity|out of capacity" out.txt; then
-            echo "::notice::No capacity this run - will retry on schedule."
+          if grep -qiE "out of host capacity|out of capacity|TooManyRequests|Too many requests" out.txt; then
+            echo "::notice::No capacity or rate-limited this run - will retry on schedule."
             exit 0
           fi
           echo "::error::Launch failed for a non-capacity reason."
