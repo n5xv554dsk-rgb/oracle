@@ -51,6 +51,22 @@ jobs:
           jq -n --arg k "$(cat key.pub)" '{ssh_authorized_keys: $k}' > meta.json
           jq -e . meta.json > /dev/null && echo "metadata JSON is valid"
 
+      - name: Validate inputs (prints lengths and OK/BAD only)
+        run: |
+          check () {
+            local name="$1" val="$2" pat="$3" ok=BAD
+            if [[ "$val" =~ $pat ]]; then ok=OK; fi
+            echo "$name: length=${#val} newlines=$(printf '%s' "$val" | wc -l) pattern=$ok"
+          }
+          check USER_OCID    "${{ secrets.OCI_USER_OCID }}"            '^ocid1\.user\.[a-z0-9.-]+$'
+          check TENANCY_OCID "${{ secrets.OCI_TENANCY_OCID }}"         '^ocid1\.tenancy\.[a-z0-9.-]+$'
+          check FINGERPRINT  "${{ secrets.OCI_FINGERPRINT }}"          '^([0-9a-f]{2}:){15}[0-9a-f]{2}$'
+          check COMPARTMENT  "${{ secrets.OCI_COMPARTMENT_OCID }}"     '^ocid1\.(tenancy|compartment)\.[a-z0-9.-]+$'
+          check SUBNET       "${{ secrets.OCI_SUBNET_OCID }}"          '^ocid1\.subnet\.[a-z0-9.-]+$'
+          check AD           "${{ secrets.OCI_AVAILABILITY_DOMAIN }}"  '^[A-Za-z]+:US-CHICAGO-1-AD-[1-3]$'
+          check REGION       "${{ secrets.OCI_REGION }}"               '^us-chicago-1$'
+          check SSH_KEY      "${{ secrets.OCI_SSH_PUBLIC_KEY }}"       '^ssh-(rsa|ed25519) [A-Za-z0-9+/=]+( .*)?$'
+
       - name: Attempt launch
         env:
           OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
@@ -60,10 +76,13 @@ jobs:
           OCI_CLI_REGION: ${{ secrets.OCI_REGION }}
         run: |
           set -o pipefail
+          COMP=$(printf '%s' "${{ secrets.OCI_COMPARTMENT_OCID }}" | tr -d '\r\n')
+          AD=$(printf '%s' "${{ secrets.OCI_AVAILABILITY_DOMAIN }}" | tr -d '\r\n')
+          SUBNET=$(printf '%s' "${{ secrets.OCI_SUBNET_OCID }}" | tr -d '\r\n')
           oci compute instance launch \
-            --compartment-id "${{ secrets.OCI_COMPARTMENT_OCID }}" \
-            --availability-domain "${{ secrets.OCI_AVAILABILITY_DOMAIN }}" \
-            --subnet-id "${{ secrets.OCI_SUBNET_OCID }}" \
+            --compartment-id "$COMP" \
+            --availability-domain "$AD" \
+            --subnet-id "$SUBNET" \
             --image-id "${{ steps.img.outputs.id }}" \
             --shape VM.Standard.A1.Flex \
             --shape-config '{"ocpus":4,"memoryInGBs":24}' \
