@@ -5,6 +5,10 @@ on:
     - cron: "*/20 * * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   launch:
     runs-on: ubuntu-latest
@@ -21,8 +25,32 @@ jobs:
           printf '%s' "${{ secrets.OCI_KEY_CONTENT }}" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
 
+      - name: Stop if the VPS already exists
+        id: guard
+        env:
+          OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
+          OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_CLI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_CLI_KEY_FILE: /home/runner/.oci/key.pem
+          OCI_CLI_REGION: ${{ secrets.OCI_REGION }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          COMP=$(printf '%s' "${{ secrets.OCI_COMPARTMENT_OCID }}" | tr -d '\r\n')
+          n=$(oci compute instance list --compartment-id "$COMP" --display-name free-arm --all | jq '[.data[] | select(."lifecycle-state" != "TERMINATED")] | length') || { echo "::error::Could not list instances."; exit 1; }
+          echo "existing free-arm instances: $n"
+          if [ "$n" -gt 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::free-arm already exists; disabling this workflow."
+            gh workflow disable oci-retry.yml
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Resolve latest Ubuntu 24.04 ARM image
         id: img
+        if: steps.guard.outputs.exists != 'true'
         env:
           OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
           OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
@@ -45,6 +73,7 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
       - name: Build instance metadata
+        if: steps.guard.outputs.exists != 'true'
         run: |
           printf '%s' "${{ secrets.OCI_SSH_PUBLIC_KEY }}" > key.pub
           echo "key lines: $(wc -l < key.pub) | fields: $(head -1 key.pub | awk '{print NF}')"
@@ -52,6 +81,7 @@ jobs:
           jq -e . meta.json > /dev/null && echo "metadata JSON is valid"
 
       - name: Validate inputs (prints lengths and OK/BAD only)
+        if: steps.guard.outputs.exists != 'true'
         run: |
           check () {
             local name="$1" val="$2" pat="$3" ok=BAD
@@ -68,6 +98,8 @@ jobs:
           check SSH_KEY      "${{ secrets.OCI_SSH_PUBLIC_KEY }}"       '^ssh-(rsa|ed25519) [A-Za-z0-9+/=]+( .*)?$'
 
       - name: Attempt launch
+        id: launch
+        if: steps.guard.outputs.exists != 'true'
         env:
           OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
           OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
@@ -89,10 +121,17 @@ jobs:
             --display-name free-arm \
             --assign-public-ip true \
             --metadata file://meta.json \
-            2>&1 | tee out.txt && exit 0
+            2>&1 | tee out.txt && { echo "launched=true" >> "$GITHUB_OUTPUT"; exit 0; }
           if grep -qiE "out of host capacity|out of capacity" out.txt; then
             echo "::notice::No capacity this run - will retry on schedule."
             exit 0
           fi
           echo "::error::Launch failed for a non-capacity reason."
           exit 1
+
+      - name: Disable schedule after a successful launch
+        if: steps.launch.outputs.launched == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow disable oci-retry.yml
