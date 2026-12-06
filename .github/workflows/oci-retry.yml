@@ -1,1 +1,49 @@
+name: OCI instance retry
 
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install OCI CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh -o install.sh
+          bash install.sh --accept-all-defaults
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Write API key
+        run: |
+          mkdir -p ~/.oci && chmod 700 ~/.oci
+          printf '%s' "${{ secrets.OCI_KEY_CONTENT }}" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem
+
+      - name: Attempt launch
+        env:
+          OCI_CLI_USER: ${{ secrets.OCI_USER_OCID }}
+          OCI_CLI_TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_CLI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_CLI_KEY_FILE: /home/runner/.oci/key.pem
+          OCI_CLI_REGION: ${{ secrets.OCI_REGION }}
+        run: |
+          set -o pipefail
+          oci compute instance launch \
+            --compartment-id "${{ secrets.OCI_COMPARTMENT_OCID }}" \
+            --availability-domain "${{ secrets.OCI_AVAILABILITY_DOMAIN }}" \
+            --subnet-id "${{ secrets.OCI_SUBNET_OCID }}" \
+            --image-id "${{ secrets.OCI_IMAGE_OCID }}" \
+            --shape VM.Standard.A1.Flex \
+            --shape-config '{"ocpus":4,"memoryInGBs":24}' \
+            --display-name free-arm \
+            --assign-public-ip true \
+            --metadata "{\"ssh_authorized_keys\":\"${{ secrets.OCI_SSH_PUBLIC_KEY }}\"}" \
+            2>&1 | tee out.txt && exit 0
+          if grep -qiE "out of host capacity|out of capacity" out.txt; then
+            echo "::notice::No capacity this run - will retry on schedule."
+            exit 0
+          fi
+          echo "::error::Launch failed for a non-capacity reason."
+          exit 1
