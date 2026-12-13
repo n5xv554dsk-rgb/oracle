@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: write
+  issues: write
 
 jobs:
   launch:
@@ -48,6 +49,7 @@ jobs:
           if [ "$n" -gt 0 ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "::notice::An A1 instance already exists; disabling this workflow."
+            echo "### OCI guard: VM ALREADY EXISTS" >> "$GITHUB_STEP_SUMMARY"
             gh workflow disable oci-retry.yml
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -126,13 +128,42 @@ jobs:
             --display-name free-arm \
             --assign-public-ip true \
             --metadata file://meta.json \
-            2>&1 | tee out.txt && { echo "launched=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          if grep -qiE "out of host capacity|out of capacity|TooManyRequests|Too many requests" out.txt; then
-            echo "::notice::No capacity or rate-limited this run - will retry on schedule."
+            2>&1 | tee out.txt && {
+              id=$(grep -o 'ocid1\.instance\.[A-Za-z0-9._-]*' out.txt | head -1)
+              echo "launched=true" >> "$GITHUB_OUTPUT"
+              echo "instance_id=$id" >> "$GITHUB_OUTPUT"
+              echo "result=launched" >> "$GITHUB_OUTPUT"
+              { echo "### OCI launch: VM CREATED"; echo "Instance: \`${id:-unknown}\`"; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            }
+          if grep -qiE "TooManyRequests|Too many requests" out.txt; then
+            echo "result=rate_limited" >> "$GITHUB_OUTPUT"
+            echo "::warning::OCI rate-limited this request (TooManyRequests). No capacity check happened. Retrying on schedule."
+            { echo "### OCI launch: RATE LIMITED"; echo "Oracle returned TooManyRequests. This is NOT a capacity answer; the next scheduled run will try again."; } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if grep -qiE "out of host capacity|out of capacity" out.txt; then
+            echo "result=no_capacity" >> "$GITHUB_OUTPUT"
+            echo "::notice::OCI reports no A1 capacity in this availability domain right now. Retrying on schedule."
+            { echo "### OCI launch: NO CAPACITY"; echo "Oracle reports out of host capacity for VM.Standard.A1.Flex in this AD. Retrying on schedule."; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "result=error" >> "$GITHUB_OUTPUT"
+          { echo "### OCI launch: ERROR (non-capacity, non-rate-limit)"; echo '```'; tail -20 out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "::error::Launch failed for a non-capacity reason."
           exit 1
+
+      - name: Notify on successful launch
+        if: steps.launch.outputs.launched == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          INSTANCE_ID: ${{ steps.launch.outputs.instance_id }}
+        run: |
+          echo "::notice::OCI VM launched: ${INSTANCE_ID:-unknown}"
+          gh issue create \
+            --title "OCI VM launched (free-arm)" \
+            --body "The OCI retry workflow created a VM.Standard.A1.Flex instance (2 OCPU / 12 GB). Instance OCID: ${INSTANCE_ID:-unknown}. The schedule is being disabled by the next step. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Disable schedule after a successful launch
         if: steps.launch.outputs.launched == 'true'
